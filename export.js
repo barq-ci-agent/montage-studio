@@ -165,22 +165,19 @@ async function doExport() {
   try {
     const { FFmpeg } = FFmpegWASM;
     const { fetchFile, toBlobURL } = FFmpegUtil;
-    const ffmpeg = new FFmpeg();
+    const isFile = location.protocol === 'file:';
+    const ffmpeg = isFile ? createFileFF() : new FFmpeg();
     exportFF = ffmpeg;
     const [W, H] = outSize();
     const total = totalDur();
 
     // 1. load core
     setProg(0.02, 'بنحمّل محرك المونتاج (أول مرة بس)…');
-    const local = new URL('./vendor/', location.href).href;
     let cfg;
-    if (location.protocol === 'file:') {
-      cfg = {
-        classWorkerURL: URL.createObjectURL(new Blob([MONTAJ_WORKER_SRC], { type: 'text/javascript' })),
-        coreURL: await toBlobURL('https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.js', 'text/javascript'),
-        wasmURL: await toBlobURL('https://unpkg.com/@ffmpeg/core@0.12.6/dist/esm/ffmpeg-core.wasm', 'application/wasm'),
-      };
+    if (isFile) {
+      cfg = undefined; // createFileFF loads the core by itself
     } else {
+      const local = new URL('./vendor/', location.href).href;
       const umd = (b) => toBlobURL(b, 'text/javascript');
       try {
         cfg = { coreURL: await umd(local + 'ffmpeg-core.js'), wasmURL: await toBlobURL(local + 'ffmpeg-core.wasm', 'application/wasm') };
@@ -331,7 +328,7 @@ async function doExport() {
 }
 $('btn-export').onclick = doExport;
 
-/* ---------- module worker source for file:// mode ---------- */
+/* ---------- file:// mode: classic blob worker + eval'd core (module workers and blob importScripts are blocked on file://) ---------- */
 const MONTAJ_WORKER_SRC = `
 let ffmpeg = null;
 self.onmessage = async ({data:{id,type,data}}) => {
@@ -339,9 +336,9 @@ self.onmessage = async ({data:{id,type,data}}) => {
   let res;
   try {
     if (type === 'LOAD') {
-      const { coreURL, wasmURL } = data;
-      const mod = await import(coreURL);
-      ffmpeg = await mod.default({ mainScriptUrlOrBlob: coreURL + '#' + btoa(JSON.stringify({ wasmURL: wasmURL || coreURL.replace(/\\.js$/g, '.wasm'), workerURL: coreURL.replace(/\\.js$/g, '.worker.js') })) });
+      const { coreCode, wasmBinary } = data;
+      (0,eval)(coreCode);
+      ffmpeg = await createFFmpegCore({ wasmBinary: wasmBinary });
       ffmpeg.setLogger((d) => self.postMessage({ type: 'LOG', data: d }));
       ffmpeg.setProgress((d) => self.postMessage({ type: 'PROGRESS', data: d }));
       res = true;
@@ -361,6 +358,38 @@ self.onmessage = async ({data:{id,type,data}}) => {
   self.postMessage({ id, type, data: res }, transfers);
 };
 `;
+
+function createFileFF() {
+  const listeners = { log: [], progress: [] };
+  let worker = null, idc = 0;
+  const pending = {};
+  function send(type, data, transfer) {
+    return new Promise((res, rej) => { const id = ++idc; pending[id] = { res, rej }; worker.postMessage({ id, type, data }, transfer || []); });
+  }
+  return {
+    on(ev, cb) { (listeners[ev] || (listeners[ev] = [])).push(cb); },
+    off(ev, cb) { if (listeners[ev]) listeners[ev] = listeners[ev].filter((x) => x !== cb); },
+    async load() {
+      const base = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd';
+      const coreCode = await (await fetch(base + '/ffmpeg-core.js')).text();
+      const wasmBinary = await (await fetch(base + '/ffmpeg-core.wasm')).arrayBuffer();
+      worker = new Worker(URL.createObjectURL(new Blob([MONTAJ_WORKER_SRC], { type: 'text/javascript' })));
+      worker.onmessage = ({ data }) => {
+        if (data.type === 'LOG') (listeners.log || []).forEach((cb) => cb({ message: data.data }));
+        else if (data.type === 'PROGRESS') (listeners.progress || []).forEach((cb) => cb(data.data));
+        else if (data.id !== undefined && pending[data.id]) {
+          const p = pending[data.id]; delete pending[data.id];
+          if (data.type === 'ERROR') p.rej(new Error(String(data.data))); else p.res(data.data);
+        }
+      };
+      await send('LOAD', { coreCode, wasmBinary }, [wasmBinary]);
+    },
+    writeFile: (path, data) => send('WRITE_FILE', { path, data }),
+    readFile: (path) => send('READ_FILE', { path }),
+    exec: (args, timeout) => send('EXEC', { args, timeout: timeout || -1 }),
+    terminate: () => { try { if (worker) worker.terminate(); } catch (e) {} },
+  };
+}
 
 /* ---------- init ---------- */
 function init() {
