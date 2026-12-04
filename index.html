@@ -74,7 +74,7 @@ select.tbtn{padding:6px 8px}
 #tl-tools button.on{border-color:var(--acc2); color:var(--acc2)}
 #tl-tools .zoom{display:flex; align-items:center; gap:6px; color:var(--mut); font-size:12px; margin-inline-start:auto}
 #tl-scroll{overflow-x:auto; overflow-y:hidden; direction:ltr}
-#tl{position:relative; height:170px; min-width:100%}
+#tl{position:relative; height:214px; min-width:100%}
 #ruler{position:relative; height:22px; border-bottom:1px solid var(--line); cursor:pointer; direction:ltr}
 #ruler .tick{position:absolute; top:0; height:100%; border-left:1px solid var(--line); color:var(--mut); font-size:9px; padding-left:3px; line-height:22px}
 #playhead{position:absolute; top:0; bottom:0; width:2px; background:#ff4757; z-index:30; pointer-events:none}
@@ -92,6 +92,7 @@ select.tbtn{padding:6px 8px}
 .clip .handle.r{right:0; border-right:3px solid #ffffff88}
 .clip .trans{position:absolute; top:2px; left:2px; font-size:9px; z-index:5}
 #track-text .clip{background:#9e7a2b; border-color:#e6b450}
+#track-voice .clip{background:#9e2b6a; border-color:#e65ba0}
 #track-music .clip{background:#2b7a4a; border-color:#3ecf7a}
 .clip .fade-tri{position:absolute; top:0; left:0; width:0; height:0; border-top:8px solid #fff; border-right:8px solid transparent; opacity:.8}
 
@@ -167,7 +168,8 @@ select.tbtn{padding:6px 8px}
       <div id="ruler"></div>
       <div class="track" id="track-video"><span class="tname">الفيديو</span></div>
       <div class="track" id="track-text"><span class="tname">النصوص</span></div>
-      <div class="track" id="track-music"><span class="tname">الموسيقى والصوت</span></div>
+      <div class="track" id="track-music"><span class="tname">الموسيقى</span></div>
+      <div class="track" id="track-voice"><span class="tname">التعليق الصوتي 🎤</span></div>
       <div id="playhead"></div>
     </div>
   </div>

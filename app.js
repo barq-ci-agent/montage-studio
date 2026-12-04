@@ -5,13 +5,16 @@ const $ = (id) => document.getElementById(id);
 const ASPECTS = { '9:16': [720, 1280], '16:9': [1280, 720], '1:1': [720, 720] };
 const QMULT = { '720': 1, '1080': 1.5, '2160': 3 };
 const TRANS_T = 0.5; // transition seconds
+const TRANS_TYPES = { fade: 'تلاشي', wipeleft: 'مسح من الشمال', wiperight: 'مسح من اليمين', slideup: 'سحب لفوق', slidedown: 'سحب لتحت', circleopen: 'دائرة' };
+function transType(c) { return c.transition === true ? 'fade' : (c.transition || null); }
 const CDN_BASE = 'https://barq-ci-agent.github.io/montage-studio';
 
 const state = {
   media: {},        // id -> {id,kind,name,url,dataURL,duration,hasAudio,el,thumb}
-  clips: [],        // video track: {id,mediaId,in,out,volume,transition}
+  clips: [],        // video track: {id,mediaId,in,out,volume,transition:null|type}
   texts: [],        // {id,content,color,bg,sizePct,xPct,yPct,start,end}
   music: [],        // {id,mediaId,volume,offset}
+  voice: [],        // voiceover track: {id,mediaId,volume,offset}
   selected: null,   // {type:'clip'|'text'|'music', id}
   playing: false,
   t: 0,
@@ -19,6 +22,7 @@ const state = {
 };
 let uidc = 1;
 const uid = (p) => p + (uidc++) + '_' + Date.now().toString(36);
+window.__state = state; // debug/test hook
 
 function outSize() {
   const a = ASPECTS[state.aspect] || ASPECTS['9:16'];
@@ -31,7 +35,7 @@ function layout() {
   const res = []; let cur = 0;
   state.clips.forEach((c, i) => {
     const d = clipDur(c);
-    const ov = (i > 0 && c.transition) ? Math.min(TRANS_T, d / 2, clipDur(state.clips[i - 1]) / 2) : 0;
+    const ov = (i > 0 && transType(c)) ? Math.min(TRANS_T, d / 2, clipDur(state.clips[i - 1]) / 2) : 0;
     cur -= ov;
     res.push({ clip: c, start: cur, end: cur + d, ov });
     cur += d;
@@ -42,8 +46,9 @@ function totalDur() {
   const l = layout();
   let v = l.length ? l[l.length - 1].end : 0;
   state.texts.forEach(t => { v = Math.max(v, 0); });
-  if (l.length === 0 && state.music.length) {
+  if (l.length === 0) {
     state.music.forEach(m => { const md = state.media[m.mediaId]; if (md) v = Math.max(v, m.offset + md.duration); });
+    state.voice.forEach(m => { const md = state.media[m.mediaId]; if (md) v = Math.max(v, m.offset + md.duration); });
   }
   return v;
 }
@@ -112,10 +117,10 @@ function addToTimeline(m) {
     state.music.push({ id: uid('mu'), mediaId: m.id, volume: 0.8, offset: 0 });
     toast('اتضافت للمسار الصوتي 🎵');
   } else if (m.kind === 'image') {
-    state.clips.push({ id: uid('c'), mediaId: m.id, in: 0, out: m.duration, volume: 1, transition: state.clips.length > 0 });
+    state.clips.push({ id: uid('c'), mediaId: m.id, in: 0, out: m.duration, volume: 1, transition: state.clips.length > 0 ? 'fade' : null });
     toast('اتضافت الصورة للتايم لاين 🖼️');
   } else {
-    state.clips.push({ id: uid('c'), mediaId: m.id, in: 0, out: Math.min(m.duration, 600), volume: 1, transition: state.clips.length > 0 });
+    state.clips.push({ id: uid('c'), mediaId: m.id, in: 0, out: Math.min(m.duration, 600), volume: 1, transition: state.clips.length > 0 ? 'fade' : null });
     toast('اتضاف الفيديو للتايم لاين 🎬');
   }
   renderTimeline(); drawFrame();
@@ -167,7 +172,7 @@ function renderTimeline() {
     d.dataset.cid = clip.id;
     d.innerHTML = `<div class="handle l"></div><div class="handle r"></div>` +
       (ov > 0 ? '<div class="fade-tri"></div>' : '') +
-      `<div class="clabel">${esc(m.name)} (${clipDur(clip).toFixed(1)}ث)</div>`;
+      `<div class="clabel">${ov > 0 ? '⚡ ' : ''}${esc(m.name)} (${clipDur(clip).toFixed(1)}ث)</div>`;
     tv.appendChild(d);
     attachClipHandlers(d, clip);
   });
@@ -182,17 +187,28 @@ function renderTimeline() {
     tt.appendChild(d);
     attachTextHandlers(d, t);
   });
-  // music track
-  const tm = $('track-music');
-  tm.querySelectorAll('.clip').forEach(e => e.remove());
-  state.music.forEach(mu => {
-    const m = state.media[mu.mediaId]; if (!m) return;
-    const d = document.createElement('div');
-    d.className = 'clip' + (selIs('music', mu.id) ? ' sel' : '');
-    d.style.left = (mu.offset * px) + 'px'; d.style.width = Math.max(18, Math.min(m.duration, tot) * px) + 'px';
-    d.innerHTML = `<div class="clabel">🎵 ${esc(m.name)}</div>`;
-    tm.appendChild(d);
-    d.addEventListener('pointerdown', (e) => { state.selected = { type: 'music', id: mu.id }; renderTimeline(); renderProps(); e.stopPropagation(); });
+  // music + voice tracks
+  [['track-music', state.music, 'music', '🎵'], ['track-voice', state.voice, 'voice', '🎤']].forEach(([tid, arr, stype, icon]) => {
+    const tm = $(tid);
+    tm.querySelectorAll('.clip').forEach(e => e.remove());
+    arr.forEach(mu => {
+      const m = state.media[mu.mediaId]; if (!m) return;
+      const d = document.createElement('div');
+      d.className = 'clip' + (selIs(stype, mu.id) ? ' sel' : '');
+      d.style.left = (mu.offset * px) + 'px'; d.style.width = Math.max(18, Math.min(m.duration, tot) * px) + 'px';
+      d.innerHTML = `<div class="handle l"></div><div class="clabel">${icon} ${esc(m.name)}</div>`;
+      tm.appendChild(d);
+      d.addEventListener('pointerdown', (e) => {
+        state.selected = { type: stype, id: mu.id }; renderTimeline(); renderProps();
+        if (e.target.classList.contains('l')) {
+          const px2 = state.pxPerSec, oOff = mu.offset, oS = e.clientX;
+          const mv = (ev) => { mu.offset = Math.max(0, Math.round((oOff + (ev.clientX - oS) / px2) * 10) / 10); renderTimeline(); };
+          const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+          window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+        }
+        e.stopPropagation();
+      });
+    });
   });
   updatePlayhead();
   $('timecode').textContent = fmtT(state.t) + ' / ' + fmtT(tot);
@@ -235,7 +251,7 @@ function attachClipHandlers(el, clip) {
         state.clips.splice(idx, 1);
         if (ni > idx) ni--;
         state.clips.splice(Math.min(ni, state.clips.length), 0, clip);
-        state.clips.forEach((c, i) => { if (i === 0) c.transition = false; });
+        state.clips.forEach((c, i) => { if (i === 0) c.transition = null; });
       }
       renderTimeline(); drawFrame();
     };
@@ -300,15 +316,17 @@ function syncMedia(force) {
       if (!state.playing && !m.el.paused) m.el.pause();
     } else { if (!m.el.paused) m.el.pause(); m.el.muted = true; }
   });
-  state.music.forEach(mu => {
-    const m = state.media[mu.mediaId];
-    if (!m || !m.elA) { if (m && !m.elA) { m.elA = new Audio(m.url); m.elA.preload = 'auto'; } if (!m || !m.elA) return; }
-    const a = m.elA, want = state.t - mu.offset;
-    if (state.playing && want >= 0 && want < m.duration) {
-      a.volume = mu.volume;
-      if (force || Math.abs(a.currentTime - want) > 0.35) { try { a.currentTime = want; } catch (e) {} }
-      if (a.paused) a.play().catch(() => {});
-    } else if (!a.paused) a.pause();
+  [['music', state.music], ['voice', state.voice]].forEach(([lst, arr]) => {
+    arr.forEach(mu => {
+      const m = state.media[mu.mediaId];
+      if (!m || !m.elA) { if (m && !m.elA) { m.elA = new Audio(m.url); m.elA.preload = 'auto'; } if (!m || !m.elA) return; }
+      const a = m.elA, want = state.t - mu.offset;
+      if (state.playing && want >= 0 && want < m.duration) {
+        a.volume = mu.volume;
+        if (force || Math.abs(a.currentTime - want) > 0.35) { try { a.currentTime = want; } catch (e) {} }
+        if (a.paused) a.play().catch(() => {});
+      } else if (!a.paused) a.pause();
+    });
   });
 }
 function loop(ts) {
@@ -349,18 +367,43 @@ function drawCover(c, src, sw, sh, alpha) {
   c.drawImage(src, (c.canvas.width - dw) / 2, (c.canvas.height - dh) / 2, dw, dh);
   c.globalAlpha = 1;
 }
+function drawClipSrc(c, m, W, H, alpha, dx, dy) {
+  const src = (m.kind === 'video' && m.el && m.el.readyState >= 2) ? m.el : (m.kind === 'image' && m.img) ? m.img : null;
+  if (!src) return;
+  const sw = m.kind === 'video' ? m.el.videoWidth : m.img.naturalWidth;
+  const sh = m.kind === 'video' ? m.el.videoHeight : m.img.naturalHeight;
+  if (!sw || !sh) return;
+  const s = Math.max(W / sw, H / sh);
+  const dw = sw * s, dh = sh * s;
+  c.globalAlpha = alpha;
+  c.drawImage(src, (W - dw) / 2 + (dx || 0), (H - dh) / 2 + (dy || 0), dw, dh);
+  c.globalAlpha = 1;
+}
 function drawFrame() {
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const W = canvas.width, H = canvas.height;
   const lay = layout();
   const act = lay.filter(({ start, end }) => state.t >= start && state.t < end);
   act.forEach(({ clip, start, ov }) => {
     const m = state.media[clip.mediaId]; if (!m) return;
+    const tr = transType(clip);
+    if (ov > 0 && tr && state.t < start + ov && tr !== 'fade') {
+      const p = Math.min(1, Math.max(0, (state.t - start) / ov));
+      ctx.save();
+      if (tr === 'wipeleft') { ctx.beginPath(); ctx.rect(0, 0, W * p, H); ctx.clip(); drawClipSrc(ctx, m, W, H, 1); }
+      else if (tr === 'wiperight') { ctx.beginPath(); ctx.rect(W * (1 - p), 0, W * p, H); ctx.clip(); drawClipSrc(ctx, m, W, H, 1); }
+      else if (tr === 'slideup') drawClipSrc(ctx, m, W, H, 1, 0, H * (1 - p));
+      else if (tr === 'slidedown') drawClipSrc(ctx, m, W, H, 1, 0, -H * (1 - p));
+      else if (tr === 'circleopen') { const r = p * Math.hypot(W, H) / 2; ctx.beginPath(); ctx.arc(W / 2, H / 2, Math.max(1, r), 0, 7); ctx.clip(); drawClipSrc(ctx, m, W, H, 1); }
+      else drawClipSrc(ctx, m, W, H, 1);
+      ctx.restore();
+      return;
+    }
     let alpha = 1;
     if (ov > 0 && state.t < start + ov) alpha = (state.t - start) / ov;
-    if (m.kind === 'video' && m.el && m.el.readyState >= 2) drawCover(ctx, m.el, m.el.videoWidth, m.el.videoHeight, alpha);
-    else if (m.kind === 'image' && m.img) drawCover(ctx, m.img, m.img.naturalWidth, m.img.naturalHeight, alpha);
+    drawClipSrc(ctx, m, W, H, alpha);
   });
-  state.texts.filter(t => state.t >= t.start && state.t <= t.end).forEach(t => drawTextOn(ctx, t, canvas.width, canvas.height));
+  state.texts.filter(t => state.t >= t.start && state.t <= t.end).forEach(t => drawTextOn(ctx, t, W, H));
 }
 function textFont(t, H) { return `700 ${Math.round(H * t.sizePct / 100)}px Cairo, sans-serif`; }
 function drawTextOn(c, t, W, H) {
@@ -415,7 +458,7 @@ $('btn-split').onclick = () => {
   if (at <= seg.start + 0.15 || at >= seg.end - 0.15) return toast('حرّك المؤشر لجوا المقطع عشان تقص');
   const cutIn = clip.in + (at - seg.start);
   const idx = state.clips.indexOf(clip);
-  const c2 = { ...clip, id: uid('c'), in: cutIn, transition: false };
+  const c2 = { ...clip, id: uid('c'), in: cutIn, transition: null };
   clip.out = cutIn;
   state.clips.splice(idx + 1, 0, c2);
   state.selected = { type: 'clip', id: c2.id };
@@ -428,6 +471,7 @@ $('btn-del').onclick = () => {
   if (type === 'clip') state.clips = state.clips.filter(c => c.id !== id);
   if (type === 'text') state.texts = state.texts.filter(t => t.id !== id);
   if (type === 'music') state.music = state.music.filter(m => m.id !== id);
+  if (type === 'voice') state.voice = state.voice.filter(m => m.id !== id);
   state.selected = null;
   renderTimeline(); renderProps(); drawFrame();
   toast('اتحذف 🗑️');
@@ -453,12 +497,12 @@ $('btn-demo').onclick = loadDemo;
 $('btn-open').onclick = () => $('proj-input').click();
 
 /* ---------- voiceover ---------- */
-let recorder = null, recChunks = [];
+let recorder = null, recChunks = [], recStartT = 0;
 $('recbtn').onclick = async () => {
   if (recorder && recorder.state === 'recording') { recorder.stop(); return; }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    recChunks = [];
+    recChunks = []; recStartT = state.t;
     recorder = new MediaRecorder(stream);
     recorder.ondataavailable = (e) => recChunks.push(e.data);
     recorder.onstop = async () => {
@@ -468,13 +512,14 @@ $('recbtn').onclick = async () => {
         const webm = new Blob(recChunks, { type: 'audio/webm' });
         const wav = await webmToWav(webm);
         const m = await addMediaFromBlob(wav, 'تسجيل صوتي ' + new Date().toLocaleTimeString('ar-EG') + '.wav', 'audio');
-        addToTimeline(m);
-        toast('التسجيل اتضاف للمسار الصوتي 🎤✅');
+        state.voice.push({ id: uid('vo'), mediaId: m.id, volume: 1, offset: Math.round(recStartT * 10) / 10 });
+        renderTimeline(); drawFrame();
+        toast('التسجيل اتضاف لمسار التعليق الصوتي 🎤✅');
       } catch (e) { toast('حصلت مشكلة في التسجيل'); console.error(e); }
     };
     recorder.start();
     $('recbtn').classList.add('rec'); $('recbtn').textContent = '⏹ وقّف التسجيل';
-    toast('بيشغّل التسجيل... اتكلم دلوقتي 🎤');
+    toast('بيشغّل التسجيل من عند المؤشر... اتكلم دلوقتي 🎤');
   } catch (e) { toast('محتاج إذن المايك عشان التسجيل'); }
 };
 async function webmToWav(blob) {

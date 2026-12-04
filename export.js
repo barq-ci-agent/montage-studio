@@ -15,17 +15,20 @@ function renderProps() {
       <div class="prow"><label>النهاية (ثانية)</label><input id="p-out" type="number" step="0.1" min="0" value="${c.out}"></div>
       ${m.kind === 'video' ? `<div class="prow"><label>صوت المقطع: <span id="p-volv">${Math.round(c.volume * 100)}%</span></label><input id="p-vol" type="range" min="0" max="100" value="${Math.round(c.volume * 100)}"></div>` : ''}
       ${m.kind === 'image' ? `<div class="prow"><label>مدة الصورة (ثانية)</label><input id="p-dur" type="number" step="0.5" min="0.5" value="${clipDur(c)}"></div>` : ''}
-      <div class="prow"><label>انتقال ناعم مع اللي قبله</label>
-        <div class="pbtns"><button id="p-trans" class="${c.transition ? 'on' : ''}">${c.transition ? '✅ شغال' : 'مقفول'}</button></div></div>`;
+      <div class="prow"><label>الانتقال مع اللي قبله</label>
+        <div class="pbtns" id="p-trans">
+          <button data-tr="" class="${!transType(c) ? 'on' : ''}">🚫 بدون</button>
+          ${Object.keys(TRANS_TYPES).map(k => `<button data-tr="${k}" class="${transType(c) === k ? 'on' : ''}">${TRANS_TYPES[k]}</button>`).join('')}
+        </div></div>`;
     $('p-in').onchange = (e) => { c.in = Math.max(0, Math.min(+e.target.value, c.out - 0.2)); renderTimeline(); drawFrame(); };
     $('p-out').onchange = (e) => { c.out = Math.max(c.in + 0.2, +e.target.value); if (m.kind === 'video') c.out = Math.min(c.out, m.duration); renderTimeline(); drawFrame(); };
     if ($('p-vol')) $('p-vol').oninput = (e) => { c.volume = +e.target.value / 100; $('p-volv').textContent = e.target.value + '%'; };
     if ($('p-dur')) $('p-dur').onchange = (e) => { const d = Math.max(0.5, +e.target.value); c.out = c.in + d; renderTimeline(); drawFrame(); };
-    $('p-trans').onclick = () => {
+    $('p-trans').querySelectorAll('[data-tr]').forEach(btn => btn.onclick = () => {
       const i = state.clips.indexOf(c);
       if (i === 0) return toast('أول مقطع ميحتاجش انتقال');
-      c.transition = !c.transition; renderTimeline(); renderProps(); drawFrame();
-    };
+      c.transition = btn.dataset.tr || null; renderTimeline(); renderProps(); drawFrame();
+    });
   } else if (sel.type === 'text') {
     const t = state.texts.find(x => x.id === sel.id); if (!t) return;
     const colors = ['#ffffff', '#ffd02f', '#4f8cff', '#22c07a', '#ff5c5c', '#000000'];
@@ -50,11 +53,12 @@ function renderProps() {
     });
     $('p-ts').onchange = (e) => { t.start = Math.max(0, Math.min(+e.target.value, t.end - 0.3)); renderTimeline(); drawFrame(); };
     $('p-te').onchange = (e) => { t.end = Math.max(t.start + 0.3, +e.target.value); renderTimeline(); drawFrame(); };
-  } else if (sel.type === 'music') {
-    const mu = state.music.find(x => x.id === sel.id); if (!mu) return;
+  } else if (sel.type === 'music' || sel.type === 'voice') {
+    const arr = sel.type === 'music' ? state.music : state.voice;
+    const mu = arr.find(x => x.id === sel.id); if (!mu) return;
     const m = state.media[mu.mediaId];
     b.innerHTML = `
-      <div class="prow"><label>الصوت</label><input type="text" value="${esc(m.name)}" disabled></div>
+      <div class="prow"><label>${sel.type === 'voice' ? 'التعليق الصوتي 🎤' : 'الموسيقى 🎵'}</label><input type="text" value="${esc(m.name)}" disabled></div>
       <div class="prow"><label>مستوى الصوت: <span id="p-mvolv">${Math.round(mu.volume * 100)}%</span></label><input id="p-mvol" type="range" min="0" max="100" value="${Math.round(mu.volume * 100)}"></div>
       <div class="prow"><label>يبدأ بعد (ثانية)</label><input id="p-moff" type="number" step="0.1" min="0" value="${mu.offset}"></div>`;
     $('p-mvol').oninput = (e) => { mu.volume = +e.target.value / 100; $('p-mvolv').textContent = e.target.value + '%'; };
@@ -68,7 +72,7 @@ $('btn-save').onclick = () => {
     app: 'montage-studio', version: 1,
     aspect: state.aspect, quality: state.quality,
     media: Object.values(state.media).map(m => ({ id: m.id, kind: m.kind, name: m.name, mime: m.mime, dataURL: m.dataURL })),
-    clips: state.clips, texts: state.texts, music: state.music,
+    clips: state.clips, texts: state.texts, music: state.music, voice: state.voice,
   };
   if (data.media.some(m => !m.dataURL)) toast('ثانية واحدة، بنجهّز الملفات للحفظ...');
   const trySave = () => {
@@ -87,7 +91,7 @@ $('proj-input').onchange = async (e) => {
     const data = JSON.parse(await f.text());
     if (data.app !== 'montage-studio') throw new Error('bad file');
     pauseAll();
-    state.media = {}; state.clips = data.clips || []; state.texts = data.texts || []; state.music = data.music || [];
+    state.media = {}; state.clips = data.clips || []; state.texts = data.texts || []; state.music = data.music || []; state.voice = data.voice || [];
     state.aspect = data.aspect || '9:16'; state.quality = data.quality || '720'; state.selected = null; state.t = 0;
     $('aspect').value = state.aspect; $('quality').value = state.quality;
     for (const md of data.media) {
@@ -194,7 +198,7 @@ async function doExport() {
     const lay = layout();
     const usedIds = [];
     lay.forEach(({ clip }) => { if (!usedIds.includes(clip.mediaId)) usedIds.push(clip.mediaId); });
-    state.music.forEach(mu => { if (!usedIds.includes(mu.mediaId)) usedIds.push(mu.mediaId); });
+    state.music.concat(state.voice).forEach(mu => { if (!usedIds.includes(mu.mediaId)) usedIds.push(mu.mediaId); });
     const fname = {};
     for (const id of usedIds) {
       const m = state.media[id];
@@ -244,7 +248,7 @@ async function doExport() {
     for (let j = 1; j < lay.length; j++) {
       const ov = lay[j].ov;
       if (ov > 0) {
-        f.push(`${cur}[v${j}]xfade=transition=fade:duration=${ov.toFixed(2)}:offset=${(curD - ov).toFixed(2)}[x${j}]`);
+        f.push(`${cur}[v${j}]xfade=transition=${transType(lay[j].clip) || 'fade'}:duration=${ov.toFixed(2)}:offset=${(curD - ov).toFixed(2)}[x${j}]`);
         cur = `[x${j}]`; curD = curD + clipDur(lay[j].clip) - ov;
       } else {
         f.push(`${cur}[v${j}]concat=n=2:v=1:a=0[x${j}]`);
@@ -279,10 +283,10 @@ async function doExport() {
       }
       audioLabels.push(acur);
     }
-    state.music.forEach((mu, k) => {
+    state.music.concat(state.voice).forEach((mu, k) => {
       const m = state.media[mu.mediaId];
       const dur = Math.max(0.1, Math.min(m.duration, total - mu.offset));
-      f.push(`[${inputIdx[mu.mediaId]}:a]atrim=start=0:end=${dur.toFixed(2)},asetpts=PTS-STARTPTS,volume=${mu.volume.toFixed(2)}[mu${k}]`);
+      f.push(`[${inputIdx[mu.mediaId]}:a]atrim=start=0:end=${dur.toFixed(2)},asetpts=PTS-STARTPTS,adelay=${Math.round(mu.offset * 1000)}|${Math.round(mu.offset * 1000)},volume=${mu.volume.toFixed(2)}[mu${k}]`);
       audioLabels.push(`[mu${k}]`);
     });
     let aOut;
@@ -370,9 +374,17 @@ function createFileFF() {
     on(ev, cb) { (listeners[ev] || (listeners[ev] = [])).push(cb); },
     off(ev, cb) { if (listeners[ev]) listeners[ev] = listeners[ev].filter((x) => x !== cb); },
     async load() {
-      const base = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd';
-      const coreCode = await (await fetch(base + '/ffmpeg-core.js')).text();
-      const wasmBinary = await (await fetch(base + '/ffmpeg-core.wasm')).arrayBuffer();
+      let coreCode = null, wasmBinary = null;
+      // try bundled local files first (works when launched via the .bat with local file access)
+      try {
+        coreCode = await (await fetch('vendor/ffmpeg-core.js')).text();
+        wasmBinary = await (await fetch('vendor/ffmpeg-core.wasm')).arrayBuffer();
+      } catch (e) { /* fall back to CDN below */ }
+      if (!coreCode || !wasmBinary || wasmBinary.byteLength < 1000000) {
+        const base = 'https://unpkg.com/@ffmpeg/core@0.12.6/dist/umd';
+        coreCode = await (await fetch(base + '/ffmpeg-core.js')).text();
+        wasmBinary = await (await fetch(base + '/ffmpeg-core.wasm')).arrayBuffer();
+      }
       worker = new Worker(URL.createObjectURL(new Blob([MONTAJ_WORKER_SRC], { type: 'text/javascript' })));
       worker.onmessage = ({ data }) => {
         if (data.type === 'LOG') (listeners.log || []).forEach((cb) => cb({ message: data.data }));
@@ -420,7 +432,9 @@ if (location.search.includes('selftest')) {
       state.texts.push({ id: uid('t'), content: 'تجربة المونتاج ✨', color: '#ffd02f', bg: 'rgba(0,0,0,.55)', sizePct: 7, xPct: 0.5, yPct: 0.15, start: 0.5, end: 4 });
       st.steps.push('text ok');
       // ensure a transition
-      if (state.clips[1]) state.clips[1].transition = true;
+      if (state.clips[1]) state.clips[1].transition = 'wipeleft';
+      state.voice.push({ id: uid('vo'), mediaId: mus.id, volume: 1, offset: 1 });
+      if (state.clips[2]) state.clips[2].transition = 'circleopen';
       state.aspect = '1:1'; state.quality = '720';
       $('aspect').value = '1:1';
       fitCanvas(); renderTimeline(); drawFrame();
