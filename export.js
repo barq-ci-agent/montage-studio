@@ -53,6 +53,27 @@ function renderProps() {
     });
     $('p-ts').onchange = (e) => { t.start = Math.max(0, Math.min(+e.target.value, t.end - 0.3)); renderTimeline(); drawFrame(); };
     $('p-te').onchange = (e) => { t.end = Math.max(t.start + 0.3, +e.target.value); renderTimeline(); drawFrame(); };
+  } else if (sel.type === 'removal') {
+    const r = state.removals.find(x => x.id === sel.id); if (!r) return;
+    const pc = (v) => Math.round(v * 100);
+    b.innerHTML = `
+      <div class="prow"><label>🪄 إزالة عنصر: اسحب المربع الأخضر على الفيديو وكبّره من الركن</label></div>
+      <div class="prow"><label>الطريقة</label><div class="pbtns">
+        <button data-m="fill" class="${r.mode !== 'blur' ? 'on' : ''}">تعبئة من اللي حواليه</button><button data-m="blur" class="${r.mode === 'blur' ? 'on' : ''}">طمس</button></div></div>
+      <div class="prow"><label>المكان أفقي: <span id="r-xv">${pc(r.xPct)}%</span></label><input id="r-x" type="range" min="0" max="95" value="${pc(r.xPct)}"></div>
+      <div class="prow"><label>المكان رأسي: <span id="r-yv">${pc(r.yPct)}%</span></label><input id="r-y" type="range" min="0" max="95" value="${pc(r.yPct)}"></div>
+      <div class="prow"><label>العرض: <span id="r-wv">${pc(r.wPct)}%</span></label><input id="r-w" type="range" min="3" max="100" value="${pc(r.wPct)}"></div>
+      <div class="prow"><label>الارتفاع: <span id="r-hv">${pc(r.hPct)}%</span></label><input id="r-h" type="range" min="3" max="100" value="${pc(r.hPct)}"></div>
+      <div class="prow"><label>من (ثانية)</label><input id="r-ts" type="number" step="0.1" min="0" value="${r.start}"></div>
+      <div class="prow"><label>لحد (ثانية)</label><input id="r-te" type="number" step="0.1" min="0" value="${r.end}"></div>
+      <div class="hint">المعاينة تقريبية (طمس). الناتج النهائي بيتعمل وقت التصدير. الأنسب للعناصر الصغيرة زي لوجو أو علامة مائية أو نص.</div>`;
+    b.querySelectorAll('[data-m]').forEach(btn => btn.onclick = () => { r.mode = btn.dataset.m; renderProps(); renderTimeline(); drawFrame(); });
+    [['x', 'xPct'], ['y', 'yPct'], ['w', 'wPct'], ['h', 'hPct']].forEach(([k, f]) => $('r-' + k).oninput = (e) => {
+      r[f] = +e.target.value / 100;
+      r.wPct = Math.min(r.wPct, 1 - r.xPct); r.hPct = Math.min(r.hPct, 1 - r.yPct);
+      $('r-' + k + 'v').textContent = e.target.value + '%'; drawFrame(); });
+    $('r-ts').onchange = (e) => { r.start = Math.max(0, Math.min(+e.target.value, r.end - 0.2)); renderTimeline(); drawFrame(); };
+    $('r-te').onchange = (e) => { r.end = Math.max(r.start + 0.2, +e.target.value); renderTimeline(); drawFrame(); };
   } else if (sel.type === 'music' || sel.type === 'voice') {
     const arr = sel.type === 'music' ? state.music : state.voice;
     const mu = arr.find(x => x.id === sel.id); if (!mu) return;
@@ -72,7 +93,7 @@ $('btn-save').onclick = () => {
     app: 'montage-studio', version: 1,
     aspect: state.aspect, quality: state.quality,
     media: Object.values(state.media).map(m => ({ id: m.id, kind: m.kind, name: m.name, mime: m.mime, dataURL: m.dataURL })),
-    clips: state.clips, texts: state.texts, music: state.music, voice: state.voice,
+    clips: state.clips, texts: state.texts, music: state.music, voice: state.voice, removals: state.removals,
   };
   if (data.media.some(m => !m.dataURL)) toast('ثانية واحدة، بنجهّز الملفات للحفظ...');
   const trySave = () => {
@@ -91,7 +112,7 @@ $('proj-input').onchange = async (e) => {
     const data = JSON.parse(await f.text());
     if (data.app !== 'montage-studio') throw new Error('bad file');
     pauseAll();
-    state.media = {}; state.clips = data.clips || []; state.texts = data.texts || []; state.music = data.music || []; state.voice = data.voice || [];
+    state.media = {}; state.clips = data.clips || []; state.texts = data.texts || []; state.music = data.music || []; state.voice = data.voice || []; state.removals = data.removals || [];
     state.aspect = data.aspect || '9:16'; state.quality = data.quality || '720'; state.selected = null; state.t = 0;
     $('aspect').value = state.aspect; $('quality').value = state.quality;
     for (const md of data.media) {
@@ -255,6 +276,19 @@ async function doExport() {
         cur = `[x${j}]`; curD += clipDur(lay[j].clip);
       }
     }
+    // object removal (classic fill via delogo interpolation, or blur)
+    state.removals.filter(r => r.end > 0 && r.start < total).forEach((r, i) => {
+      let x = Math.max(2, Math.round(r.xPct * W)), y = Math.max(2, Math.round(r.yPct * H));
+      let w = Math.min(Math.round(r.wPct * W), W - 2 - x), h = Math.min(Math.round(r.hPct * H), H - 2 - y);
+      if (w < 4 || h < 4) return;
+      const en = `enable='between(t,${r.start.toFixed(2)},${r.end.toFixed(2)})'`;
+      if (r.mode === 'blur') {
+        f.push(`${cur}split[ra${i}][rb${i}];[rb${i}]crop=${w}:${h}:${x}:${y},boxblur=${Math.max(6, Math.round(Math.min(w, h) / 5))}:3[rc${i}];[ra${i}][rc${i}]overlay=${x}:${y}:${en}[rv${i}]`);
+      } else {
+        f.push(`${cur}delogo=x=${x}:y=${y}:w=${w}:h=${h}:${en}[rv${i}]`);
+      }
+      cur = `[rv${i}]`;
+    });
     // text overlays
     txts.forEach((t, i) => {
       const out = i === txts.length - 1 ? '[vfin]' : `[vt${i}]`;
@@ -434,6 +468,8 @@ if (location.search.includes('selftest')) {
       // ensure a transition
       if (state.clips[1]) state.clips[1].transition = 'wipeleft';
       state.voice.push({ id: uid('vo'), mediaId: mus.id, volume: 1, offset: 1 });
+      state.removals.push({ id: uid('rm'), xPct: 0.1, yPct: 0.5, wPct: 0.3, hPct: 0.2, start: 0.5, end: 3, mode: 'fill' });
+      state.removals.push({ id: uid('rm'), xPct: 0.6, yPct: 0.1, wPct: 0.25, hPct: 0.2, start: 1, end: 4, mode: 'blur' });
       if (state.clips[2]) state.clips[2].transition = 'circleopen';
       state.aspect = '1:1'; state.quality = '720';
       $('aspect').value = '1:1';

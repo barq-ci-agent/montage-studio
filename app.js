@@ -15,6 +15,8 @@ const state = {
   texts: [],        // {id,content,color,bg,sizePct,xPct,yPct,start,end}
   music: [],        // {id,mediaId,volume,offset}
   voice: [],        // voiceover track: {id,mediaId,volume,offset}
+  removals: [],     // AI-lite object removal: {id,xPct,yPct,wPct,hPct,start,end,mode:'fill'|'blur'}
+  quality: '1080',
   selected: null,   // {type:'clip'|'text'|'music', id}
   playing: false,
   t: 0,
@@ -187,6 +189,17 @@ function renderTimeline() {
     tt.appendChild(d);
     attachTextHandlers(d, t);
   });
+  // removal track
+  const tr = $('track-ai');
+  tr.querySelectorAll('.clip').forEach(e => e.remove());
+  state.removals.forEach(r => {
+    const d = document.createElement('div');
+    d.className = 'clip' + (selIs('removal', r.id) ? ' sel' : '');
+    d.style.left = (r.start * px) + 'px'; d.style.width = Math.max(18, (r.end - r.start) * px) + 'px';
+    d.innerHTML = `<div class="handle l"></div><div class="handle r"></div><div class="clabel">🪄 ${r.mode === 'blur' ? 'طمس' : 'إزالة'}</div>`;
+    tr.appendChild(d);
+    attachTextHandlers(d, r, 'removal');
+  });
   // music + voice tracks
   [['track-music', state.music, 'music', '🎵'], ['track-voice', state.voice, 'voice', '🎤']].forEach(([tid, arr, stype, icon]) => {
     const tm = $(tid);
@@ -260,9 +273,9 @@ function attachClipHandlers(el, clip) {
     e.preventDefault(); e.stopPropagation();
   });
 }
-function attachTextHandlers(el, t) {
+function attachTextHandlers(el, t, stype) {
   el.addEventListener('pointerdown', (e) => {
-    state.selected = { type: 'text', id: t.id };
+    state.selected = { type: stype || 'text', id: t.id };
     renderTimeline(); renderProps();
     const isL = e.target.classList.contains('l'), isR = e.target.classList.contains('r');
     const startX = e.clientX, oS = t.start, oE = t.end, px = state.pxPerSec;
@@ -403,7 +416,23 @@ function drawFrame() {
     if (ov > 0 && state.t < start + ov) alpha = (state.t - start) / ov;
     drawClipSrc(ctx, m, W, H, alpha);
   });
+  state.removals.filter(r => state.t >= r.start && state.t <= r.end).forEach(r => drawRemovalPreview(r, W, H));
   state.texts.filter(t => state.t >= t.start && state.t <= t.end).forEach(t => drawTextOn(ctx, t, W, H));
+}
+const _tmpc = document.createElement('canvas');
+function removalRect(r, W, H) { return [r.xPct * W, r.yPct * H, r.wPct * W, r.hPct * H]; }
+function drawRemovalPreview(r, W, H) {
+  const [x, y, w, h] = removalRect(r, W, H);
+  if (w < 2 || h < 2) return;
+  // approximate preview: blur patch (export uses real delogo interpolation / boxblur)
+  const k = r.mode === 'blur' ? 10 : 6;
+  _tmpc.width = Math.max(2, Math.round(w / k)); _tmpc.height = Math.max(2, Math.round(h / k));
+  const t = _tmpc.getContext('2d');
+  t.drawImage(canvas, x, y, w, h, 0, 0, _tmpc.width, _tmpc.height);
+  ctx.save(); ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(_tmpc, 0, 0, _tmpc.width, _tmpc.height, x, y, w, h);
+  if (selIs('removal', r.id)) { ctx.setLineDash([6, 4]); ctx.strokeStyle = '#22c07a'; ctx.lineWidth = 2; ctx.strokeRect(x, y, w, h); ctx.fillStyle = '#22c07a'; ctx.fillRect(x + w - 8, y + h - 8, 12, 12); }
+  ctx.restore();
 }
 function textFont(t, H) { return `700 ${Math.round(H * t.sizePct / 100)}px Cairo, sans-serif`; }
 function drawTextOn(c, t, W, H) {
@@ -427,6 +456,25 @@ function roundRect(c, x, y, w, h, r) { c.beginPath(); c.moveTo(x + r, y); c.arcT
 canvas.addEventListener('pointerdown', (e) => {
   const r = canvas.getBoundingClientRect();
   const px = e.clientX - r.left, py = e.clientY - r.top;
+  { // removal box drag / resize
+    const rm = state.removals.filter(q => state.t >= q.start && state.t <= q.end).reverse().find(q => {
+      const [x, y, w, h] = removalRect(q, canvas.width, canvas.height); return px >= x - 6 && px <= x + w + 12 && py >= y - 6 && py <= y + h + 12; });
+    if (rm) {
+      state.selected = { type: 'removal', id: rm.id }; renderTimeline(); renderProps();
+      const [x, y, w, h] = removalRect(rm, canvas.width, canvas.height);
+      const resize = px > x + w - 16 && py > y + h - 16;
+      const offx = px - x, offy = py - y;
+      const mv = (ev) => {
+        const mx = ev.clientX - r.left, my = ev.clientY - r.top;
+        if (resize) { rm.wPct = Math.max(0.03, Math.min(1 - rm.xPct, (mx - x) / canvas.width)); rm.hPct = Math.max(0.03, Math.min(1 - rm.yPct, (my - y) / canvas.height)); }
+        else { rm.xPct = Math.max(0, Math.min(1 - rm.wPct, (mx - offx) / canvas.width)); rm.yPct = Math.max(0, Math.min(1 - rm.hPct, (my - offy) / canvas.height)); }
+        drawFrame();
+      };
+      const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); renderProps(); };
+      window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
+      e.preventDefault(); return;
+    }
+  }
   const t = state.texts.filter(t => state.t >= t.start && state.t <= t.end).reverse().find(t => {
     ctx.font = textFont(t, canvas.height);
     const tw = ctx.measureText(t.content).width, pad = canvas.height * 0.012;
@@ -472,6 +520,7 @@ $('btn-del').onclick = () => {
   if (type === 'text') state.texts = state.texts.filter(t => t.id !== id);
   if (type === 'music') state.music = state.music.filter(m => m.id !== id);
   if (type === 'voice') state.voice = state.voice.filter(m => m.id !== id);
+  if (type === 'removal') state.removals = state.removals.filter(m => m.id !== id);
   state.selected = null;
   renderTimeline(); renderProps(); drawFrame();
   toast('اتحذف 🗑️');
@@ -486,6 +535,7 @@ $('btn-addtext').onclick = () => {
 };
 $('aspect').onchange = (e) => { state.aspect = e.target.value; fitCanvas(); drawFrame(); };
 $('quality').onchange = (e) => { state.quality = e.target.value; };
+$('quality').value = state.quality;
 
 /* ---------- import buttons ---------- */
 $('btn-import').onclick = () => $('file-input').click();
@@ -494,6 +544,13 @@ $('file-input').onchange = async (e) => {
   e.target.value = '';
 };
 $('btn-demo').onclick = loadDemo;
+$('btn-ai').onclick = () => {
+  if (!state.clips.length) return toast('ضيف فيديو للتايم لاين الأول');
+  const rm = { id: uid('rm'), xPct: 0.35, yPct: 0.4, wPct: 0.3, hPct: 0.15, start: Math.round(state.t * 10) / 10, end: Math.round((state.t + 3) * 10) / 10, mode: 'fill' };
+  state.removals.push(rm); state.selected = { type: 'removal', id: rm.id };
+  renderTimeline(); renderProps(); drawFrame();
+  toast('ظلّل العنصر اللي عايز تشيله: اسحب المربع الأخضر على الشاشة وكبّره من الركن 🪄');
+};
 $('btn-open').onclick = () => $('proj-input').click();
 
 /* ---------- voiceover ---------- */
